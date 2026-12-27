@@ -1,0 +1,19 @@
+nildata 1
+object
+  schema is "djinn.project.v1"
+  name is "nilf-interpreter"
+  version is "v1-rc.1"
+  build is an object
+    driver is "cmake-unit"
+    target is "nilinterpreter"
+    packageFiles is an array
+      item is "CMakeLists.txt"
+      item is "SECURITY.md"
+      item is "contributors.md"
+      item is "docs"
+      item is "notebook"
+      item is "readme.md"
+      item is "src"
+    end array
+  end object
+end object
