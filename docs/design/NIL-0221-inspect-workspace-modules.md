@@ -1,4 +1,4 @@
-# NIL-0211 · Inspect workspace modules without running them
+# NIL-0221 · Inspect workspace modules without running them
 
 - **Status:** Implemented in the interpreter source unit
 - **Scope:** `exec-nilf-interpreter`, mounted at `nilinterpreter`

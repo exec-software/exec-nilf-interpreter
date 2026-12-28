@@ -19,7 +19,7 @@ nilinterpreter --inspect-module program.nil --workspace-root "$root" \
 
 The interpreter writes a JSON report without running the program. Only use
 `workspacePath` for source navigation. A recorded `path` may name an external
-file. See the [inspection limits](docs/design/NIL-0211-inspect-workspace-modules.md).
+file. See the [inspection limits](docs/design/NIL-0221-inspect-workspace-modules.md).
 
 When executing a sealed copy, pass `--program-path PATH` before the input
 to identify the original artifact in crash reports.
