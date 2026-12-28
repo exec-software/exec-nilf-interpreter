@@ -38,6 +38,8 @@ class FrameProfile {
   Site *pending_ = nullptr;
   VM::LiveAllocations before_;
   Clock::time_point since_;
+  Clock::time_point frame_start_;
+  std::uint64_t collections_at_start_ = 0;
 
   Site *lookup(const ny::Instruction &ins) {
     const auto &path = ins.source_file;
@@ -75,6 +77,8 @@ public:
     files_.clear();
     paths_ = sites_ = 0;
     truncated_ = false;
+    collections_at_start_ = vm.liveCollections();
+    frame_start_ = Clock::now();
   }
 
   // Start after processing all host commands and sending any probe. The
@@ -111,6 +115,12 @@ public:
   template<class Send>
   void publish(const VM &vm, Send send) {
     using control::number;
+    // Both modes time the whole frame. Stop before scanning the heap or
+    // serializing any rows, including when the peer is slow to drain them.
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        Clock::now() - frame_start_).count();
+    const auto heap = vm.liveHeap();
+    const auto collections = vm.liveCollections();
     // A normal return has no following dispatch. Keep the final instruction
     // and its allocations, omitting the interval that includes VM teardown.
     std::uint64_t untimed = timing_ && pending_ ? 1 : 0;
@@ -138,6 +148,17 @@ public:
       }
     }
     auto end = Json::map();
+    // The wire uses signed 64-bit numbers. Keep an invalid or saturated
+    // observation out of the report instead of wrapping it into a delta.
+    if (elapsed < 0 || heap.bytes > INT64_MAX || heap.objects > INT64_MAX ||
+        collections < collections_at_start_ || collections >= INT64_MAX) {
+      truncated_ = true;
+    } else {
+      end.object["elapsed_ns"] = number(elapsed);
+      end.object["live_bytes"] = number(heap.bytes);
+      end.object["live_objects"] = number(heap.objects);
+      end.object["collections"] = number(collections - collections_at_start_);
+    }
     if (!timing_) end.object["timing"] = Json::flag(false);
     end.object["calls"] = number(total_calls);
     end.object["untimed_instructions"] = number(untimed);
