@@ -1,4 +1,5 @@
 #include "vm.hpp"
+#include "module_inspector.hpp"
 #include "../../common/standard_streams.hpp"
 #include "nil_version.hpp"
 #include <array>
@@ -18,6 +19,7 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <thread>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -337,7 +339,13 @@ static void write_crash_report(const std::string &input_file,
     out << "message = " << message << "\n";
     out << "exit_code = " << exit_code << "\n";
     out << "\n[location]\n";
-    out << "program = " << input_file << "\n";
+    out << "program = ";
+    for (const char ch : input_file) {
+      if (ch == '\n') out << "\\n";
+      else if (ch == '\r') out << "\\r";
+      else out << ch;
+    }
+    out << '\n';
     if (source_line > 0) out << "line = " << source_line << "\n";
     // The hint has to be earned. Advice to enable a mode that is already on,
     // or a claim that no line was available when the message plainly carries
@@ -379,6 +387,7 @@ static void write_crash_report(const std::string &input_file,
 
 static void print_usage(std::ostream &out) {
   out << "Usage: nilinterpreter [options] <input.nil> [--] [args...]\n"
+      << "       nilinterpreter --inspect-module RELATIVE --workspace-root ABSOLUTE --workspace-root-identity TOKEN\n"
       << "\nOptions:\n"
       << "  --memory-mode=safe|unsafe  Select managed or manual memory mode\n"
       << "  --ai                       Enable the experimental AI control server\n"
@@ -386,18 +395,22 @@ static void print_usage(std::ostream &out) {
       << "  --strict-bounds            Fault on out-of-bounds array access (NIL-0026)\n"
       << "  --no-ai                    Disable the AI control server\n"
       << "  --notebook                 Serve a local nilnotebook kernel over stdio\n"
+      << "  --program-path PATH        Use a logical path in crash reports\n"
       << "  --version                  Show the nilinterpreter version\n"
       << "  -h, --help                 Show this help\n";
 }
 
 int main(int argc, char *argv[]) {
   ny::use_untranslated_standard_streams();
+  if (argc > 1 && std::string_view(argv[1]) == "--inspect-module")
+    return ny::inspect_module_cli(argc, argv);
   if (argc == 2 && std::string(argv[1]) == "--version") {
     std::cout << "nilinterpreter " << NIL_VERSION << '\n';
     return 0;
   }
   // Parse CLI arguments
   std::string input_file;
+  std::string logical_program_path;
   ny::MemoryMode memory_mode = ny::MemoryMode::UNSAFE_MANUAL;  // Default to unsafe (manual)
 #ifndef _WIN32
   int live_fd = -1;
@@ -466,6 +479,12 @@ int main(int argc, char *argv[]) {
       ai_wait = false;
     } else if (arg == "--strict-bounds") {
       strict_bounds = true;
+    } else if (arg == "--program-path") {
+      if (++i == argc || !*argv[i]) {
+        std::cerr << "--program-path requires a path\n";
+        return 1;
+      }
+      logical_program_path = argv[i];
     } else if (arg.find("--memory-mode=") == 0) {
       std::string mode = arg.substr(14);
       if (mode == "safe" || mode == "gc") {
@@ -651,6 +670,7 @@ int main(int argc, char *argv[]) {
 
   if (strict_bounds) vm.setStrictBounds(true);
 
+  const auto &report_program_path = logical_program_path.empty() ? input_file : logical_program_path;
   int exit_code = 0;
   try {
     vm.execute();
@@ -664,11 +684,11 @@ int main(int argc, char *argv[]) {
     // Fatal VM safety errors below remain a separate, non-recoverable category.
     std::cerr << e.what() << std::endl;
     exit_code = 1;
-    write_crash_report(input_file, e.faultType(), e.what(), e.sourceLine(), exit_code);
+    write_crash_report(report_program_path, e.faultType(), e.what(), e.sourceLine(), exit_code);
   } catch (const std::exception &e) {
     std::cerr << "NIL interpreter runtime error: " << e.what() << std::endl;
     exit_code = 1;
-    write_crash_report(input_file, "NIL interpreter runtime error", e.what(), 0, exit_code);
+    write_crash_report(report_program_path, "NIL interpreter runtime error", e.what(), 0, exit_code);
   }
 
   if (control) control->stop();

@@ -4,6 +4,26 @@ Run NIL bytecode using the same virtual machine as the compiler.
 
 Use a matching compiler and library set to generate test inputs. Pass unbundled bytecode to the interpreter.
 
+## Inspect a workspace module on Linux
+
+Run this from the workspace root with a compiled `program.nil`. Supply the
+absolute root and its device and inode identity. A host that already recorded
+the identity when opening the workspace should reuse that value.
+
+```sh
+root=$(pwd -P)
+identity=$(stat -c '%d:%i' "$root")
+nilinterpreter --inspect-module program.nil --workspace-root "$root" \
+  --workspace-root-identity "$identity"
+```
+
+The interpreter writes a JSON report without running the program. Only use
+`workspacePath` for source navigation. A recorded `path` may name an external
+file. See the [inspection limits](docs/design/NIL-0211-inspect-workspace-modules.md).
+
+When executing a sealed copy, pass `--program-path PATH` before the input
+to identify the original artifact in crash reports.
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)
@@ -11,7 +31,7 @@ Use a matching compiler and library set to generate test inputs. Pass unbundled 
 
 ## Source package
 
-[NIL Framework](https://github.com/exec-software/exec-nil-framework) mounts this
+[NIL Framework](https://github.com/exec-software/exec-nilf) mounts this
 unit at `nilinterpreter`. The [Execute project](djinn.nilf-interpreter.nildata) and
 [version](version) identify the source archive independently of SDK releases.
 
