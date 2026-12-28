@@ -14,7 +14,7 @@ if(NOT TARGET nilcompiler_core)
     )
 endif()
 
-add_executable(nilinterpreter src/main.cpp)
+add_executable(nilinterpreter src/main.cpp src/module_inspector.cpp)
 nil_apply_version(nilinterpreter)
 target_compile_features(nilinterpreter PRIVATE cxx_std_17)
 
