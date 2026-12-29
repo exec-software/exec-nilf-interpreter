@@ -33,6 +33,7 @@ class Session {
   std::string file_;
   int line_ = 0;
   const int probe_hits_;
+  const bool probe_caller_;
   size_t probe_pc_ = 0;
   std::int64_t probe_count_ = 0;
   using Clock = std::chrono::steady_clock;
@@ -386,6 +387,7 @@ class Session {
     if (initial) {
       if (probe_hits_ == stream_limit) info.object["probe_stream"] = Json::flag(true);
       else if (probe_hits_ > 1) info.object["probe_hits"] = number(probe_hits_);
+      if (probe_caller_) info.object["probe_caller"] = Json::flag(true);
       if (profile_) {
         info.object["live_profile"] = Json::flag(true);
         if (!profile_->timing()) info.object["live_timing"] = Json::flag(false);
@@ -422,6 +424,33 @@ class Session {
       packet(vm, Phase::waiting);
     }
   }
+  static Json caller(const ny::VM &vm) {
+    constexpr size_t max_frames = 64, max_locals = 16384;
+    if (vm.getCallDepth() < 2 || vm.getCallDepth() > max_frames) return {};
+    const auto &program = vm.getProgram();
+    const ny::Instruction *site = nullptr;
+    try {
+      // Frames are visited from the root to the current activation. CALL
+      // saves its own PC because the VM increments it after executing RET.
+      vm.visitDebugFrames(max_frames, max_locals,
+          [&](const std::string &callee, size_t pc, const auto &) {
+            site = pc < program.size() ? &program[pc] : nullptr;
+            if (site && (site->op != ny::Opcode::CALL || site->args.size() != 2 ||
+                         site->args[0] != callee))
+              site = nullptr;
+          });
+    } catch (const std::runtime_error &) {
+      return {};  // The bounded inspection could not visit the entire stack.
+    }
+    if (!site || site->line <= 0 || site->source_file.empty() ||
+        site->source_file.size() > 16384 || site->source_file.find('\0') != std::string::npos ||
+        !ny::valid_debug_utf8(site->source_file))
+      return {};
+    auto result = Json::map();
+    result.object["file"] = Json::str(site->source_file);
+    result.object["line"] = number(site->line);
+    return result;
+  }
   void probe(ny::VM &vm) {
     if (!line_) return;
     // Several instructions can share a source line. Bind the first one
@@ -438,6 +467,7 @@ class Session {
     auto result = Json::map(), vars = Json::map();
     result.object["line"] = number(line_);
     result.object["pc"] = number(pc);
+    if (probe_caller_) result.object["caller"] = caller(vm);
     if (probe_hits_ > 1) result.object["hit"] = number(probe_count_);
     else line_ = 0;  // The default needs no more sampling or counting.
     const auto &locals = vm.liveLocals();
@@ -462,8 +492,9 @@ public:
   // client can reject an incomplete stream at the next waiting boundary.
   static constexpr int stream_limit = 65536;
 
-  Session(int fd, ny::VM &vm, ProfileMode profile = ProfileMode::off, int probe_hits = 1)
-      : fd_(fd), probe_hits_(probe_hits) {
+  Session(int fd, ny::VM &vm, ProfileMode profile = ProfileMode::off, int probe_hits = 1,
+          bool probe_caller = false)
+      : fd_(fd), probe_hits_(probe_hits), probe_caller_(probe_caller) {
     sockaddr_storage addr{};
     socklen_t len = sizeof(addr);
     int kind = 0;

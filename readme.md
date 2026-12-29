@@ -45,6 +45,13 @@ Only accept a complete comparison when every hit from one through
 `waiting.probe_count` arrived in order. See the
 [stream protocol](docs/design/NIL-0252-stream-probe-visits.md).
 
+Add `--live-probe-caller` when you also need the immediate call site.
+Check for `ready.probe_caller` set to true. Each probe then carries
+`caller` with a source `file` and one-based `line`, or `null` when
+the VM cannot verify a direct call. For Hivemind, subtract one from
+the line to obtain the call's byte offset in the active source image.
+See the [caller contract](docs/design/NIL-0254-live-probe-caller.md).
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)
