@@ -37,6 +37,14 @@ with a limit of three yields three previews and a count of six.
 The [live probe decision](docs/design/NIL-0250-repeated-probes.md)
 describes event fields and how probing resets on replay and hot reload.
 
+To compare every visit, select `--live-probe-stream` in place of
+`--live-probe-hits N`. Check for `ready.probe_stream` set to true.
+Process each numbered preview as it arrives. The interpreter sends at
+most 65,536 per run and continues counting through the end of the run.
+Only accept a complete comparison when every hit from one through
+`waiting.probe_count` arrived in order. See the
+[stream protocol](docs/design/NIL-0252-stream-probe-visits.md).
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)

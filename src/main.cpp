@@ -445,11 +445,19 @@ int main(int argc, char *argv[]) {
     }
 
 #ifndef _WIN32
-    if (arg == "--live-probe-hits") {
+    if (arg == "--live-probe-stream" || arg == "--live-probe-hits") {
+      if (live_probe_hits) {
+        std::cerr << "Expected only one of --live-probe-stream or --live-probe-hits\n";
+        return 1;
+      }
+      if (arg == "--live-probe-stream") {
+        live_probe_hits = ny_live::Session::stream_limit;
+        continue;
+      }
       const std::string_view text = i + 1 < argc ? argv[++i] : "";
       int value = 0;
       const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
-      if (live_probe_hits || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+      if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
           value < 1 || value > 128) {
         std::cerr << "Expected one --live-probe-hits value from 1 to 128\n";
         return 1;
@@ -519,7 +527,8 @@ int main(int argc, char *argv[]) {
 
 #ifndef _WIN32
   if (live_probe_hits && live_fd < 0) {
-    std::cerr << "--live-probe-hits requires --live-fd\n";
+    std::cerr << (live_probe_hits == ny_live::Session::stream_limit ? "--live-probe-stream" : "--live-probe-hits")
+              << " requires --live-fd\n";
     return 1;
   }
   if (live_profile != ProfileMode::off && live_fd < 0) {
