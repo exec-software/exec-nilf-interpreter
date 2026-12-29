@@ -414,6 +414,7 @@ int main(int argc, char *argv[]) {
   ny::MemoryMode memory_mode = ny::MemoryMode::UNSAFE_MANUAL;  // Default to unsafe (manual)
 #ifndef _WIN32
   int live_fd = -1;
+  int live_probe_hits = 0;
   using ny_live::ProfileMode;
   auto live_profile = ProfileMode::off;
 #endif
@@ -444,6 +445,18 @@ int main(int argc, char *argv[]) {
     }
 
 #ifndef _WIN32
+    if (arg == "--live-probe-hits") {
+      const std::string_view text = i + 1 < argc ? argv[++i] : "";
+      int value = 0;
+      const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (live_probe_hits || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+          value < 1 || value > 128) {
+        std::cerr << "Expected one --live-probe-hits value from 1 to 128\n";
+        return 1;
+      }
+      live_probe_hits = value;
+      continue;
+    }
     if (arg == "--live-profile" || arg == "--live-profile-counts") {
       const auto mode = arg == "--live-profile" ? ProfileMode::timed : ProfileMode::counts;
       if (live_profile != ProfileMode::off && live_profile != mode) {
@@ -505,6 +518,10 @@ int main(int argc, char *argv[]) {
   }
 
 #ifndef _WIN32
+  if (live_probe_hits && live_fd < 0) {
+    std::cerr << "--live-probe-hits requires --live-fd\n";
+    return 1;
+  }
   if (live_profile != ProfileMode::off && live_fd < 0) {
     std::cerr << (live_profile == ProfileMode::timed ? "--live-profile" : "--live-profile-counts")
               << " requires --live-fd\n";
@@ -618,7 +635,8 @@ int main(int argc, char *argv[]) {
       return 1;
     }
     try {
-      live = std::make_unique<ny_live::Session>(live_fd, vm, live_profile);
+      live = std::make_unique<ny_live::Session>(live_fd, vm, live_profile,
+                                                live_probe_hits ? live_probe_hits : 1);
       vm.setControlCallback([&](ny::VM &current) { live->boundary(current); });
     } catch (const std::exception &e) {
       std::cerr << "Live startup failed: " << e.what() << "\n";

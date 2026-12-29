@@ -32,7 +32,9 @@ class Session {
   std::uint32_t ticks_ = 0;
   std::string file_;
   int line_ = 0;
-  bool sampled_ = false;
+  const int probe_hits_;
+  size_t probe_pc_ = 0;
+  std::int64_t probe_count_ = 0;
   using Clock = std::chrono::steady_clock;
   Clock::time_point check_{};
 
@@ -379,9 +381,10 @@ class Session {
     }
     file_ = std::move(file);
     line_ = static_cast<int>(line);
-    sampled_ = false;
+    probe_count_ = 0;
     if (profile_) profile_->reset(vm);
     if (initial) {
+      if (probe_hits_ > 1) info.object["probe_hits"] = number(probe_hits_);
       if (profile_) {
         info.object["live_profile"] = Json::flag(true);
         if (!profile_->timing()) info.object["live_timing"] = Json::flag(false);
@@ -406,6 +409,7 @@ class Session {
       });
       if (stopped_) return;
     }
+    if (probe_hits_ > 1) info.object["probe_count"] = number(probe_count_);
     send_event(vm, "waiting", std::move(info));
     while (!stopped_ && previous == vm.liveGeneration() && run == vm.liveRun()) {
 #ifdef __linux__
@@ -418,13 +422,23 @@ class Session {
     }
   }
   void probe(ny::VM &vm) {
-    if (!line_ || sampled_) return;
-    const auto &ins = vm.getProgram().at(vm.getPC());
-    if (ins.line != line_ || ins.source_file != file_) return;
-    sampled_ = true;
+    if (!line_) return;
+    // Several instructions can share a source line. Bind the first one
+    // actually reached, then count only visits to that PC during this run.
+    const auto pc = vm.getPC();
+    if (probe_count_ && pc != probe_pc_) return;
+    const auto &ins = vm.getProgram().at(pc);
+    if (!probe_count_) {
+      if (ins.line != line_ || ins.source_file != file_) return;
+      probe_pc_ = pc;
+    }
+    if (probe_count_ == INT64_MAX) throw std::runtime_error("live probe counter exhausted");
+    if (++probe_count_ > probe_hits_) return;
     auto result = Json::map(), vars = Json::map();
     result.object["line"] = number(line_);
-    result.object["pc"] = number(vm.getPC());
+    result.object["pc"] = number(pc);
+    if (probe_hits_ > 1) result.object["hit"] = number(probe_count_);
+    else line_ = 0;  // The default needs no more sampling or counting.
     const auto &locals = vm.liveLocals();
     Preview preview{vm};
     for (const auto &binding : ins.debug_locals) {
@@ -443,7 +457,8 @@ class Session {
   }
 
 public:
-  Session(int fd, ny::VM &vm, ProfileMode profile = ProfileMode::off) : fd_(fd) {
+  Session(int fd, ny::VM &vm, ProfileMode profile = ProfileMode::off, int probe_hits = 1)
+      : fd_(fd), probe_hits_(probe_hits) {
     sockaddr_storage addr{};
     socklen_t len = sizeof(addr);
     int kind = 0;

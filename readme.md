@@ -24,6 +24,19 @@ file. See the [inspection limits](docs/design/NIL-0221-inspect-workspace-modules
 When executing a sealed copy, pass `--program-path PATH` before the input
 to identify the original artifact in crash reports.
 
+## Repeat a live probe
+
+On POSIX a launcher with an inherited live socket can pass
+`--live-probe-hits N` alongside `--live-fd FD` before the bytecode file.
+Choose 1 through 128. The default samples only the first hit. For a
+larger limit, the interpreter reports up to N visits to the first
+matching instruction in each run. The final `waiting.probe_count`
+includes visits beyond that limit. A loop body that runs six times
+with a limit of three yields three previews and a count of six.
+
+The [live probe decision](docs/design/NIL-0250-repeated-probes.md)
+describes event fields and how probing resets on replay and hot reload.
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)
