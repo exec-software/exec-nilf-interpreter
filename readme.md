@@ -52,6 +52,14 @@ the VM cannot verify a direct call. For Hivemind, subtract one from
 the line to obtain the call's byte offset in the active source image.
 See the [caller contract](docs/design/NIL-0254-live-probe-caller.md).
 
+To follow a value through forwarding functions, also pass
+`--live-caller-depth N` with N from 2 through 8. Check that
+`ready.caller_depth` equals N. Each probe retains `caller` and adds
+`ancestors`, an array of up to N − 1 additional locations, nearest
+first. The VM stops at the first unverified call. An empty array
+means no further verified locations are available. See the
+[nested caller limits](docs/design/NIL-0256-nested-probe-callers.md).
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)
