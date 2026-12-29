@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string_view>
 
@@ -113,7 +114,10 @@ struct State {
           throw VM::LiveStateError("global_nonfinite", names[i], "nonfinite value for");
         std::ostringstream buffer;
         buffer.imbue(std::locale::classic());
-        buffer << std::showpoint << std::setprecision(17) << *real;
+        // A forced point can end a 17-digit integer with a bare '.'.
+        // Scientific notation keeps a fraction, including for negative zero.
+        buffer << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10 - 1)
+               << *real;
         auto &n = item.object["value"];
         n.type = Json::kind::number;
         n.text = buffer.str();

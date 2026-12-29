@@ -27,6 +27,7 @@ to identify the original artifact in crash reports.
 ## Component references
 
 - [Engineering notes](notebook/README.md)
+- [Floating-point precision in live snapshots](docs/design/NIL-0243-live-f64-snapshots.md)
 - [Runtime errors: what a NIL program tells you when it goes wrong](docs/advanced/runtime-errors.md)
 
 ## Source package
