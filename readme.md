@@ -60,6 +60,14 @@ first. The VM stops at the first unverified call. An empty array
 means no further verified locations are available. See the
 [nested caller limits](docs/design/NIL-0256-nested-probe-callers.md).
 
+To inspect arithmetic in a graph helper, add `--live-probe-arithmetic`
+to the nested caller options. Require `ready.probe_arithmetic` set to
+true. Each probe's `caller_numbers` contains one numeric binding map
+per intermediate caller, nearest first. The outermost site is omitted.
+For example, if main calls a helper that calls the probed function,
+the sole map belongs to the helper. Keep these guest values private.
+See the [operand limits](docs/design/NIL-0258-caller-arithmetic.md).
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)
