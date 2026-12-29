@@ -1,0 +1,156 @@
+#pragma once
+// Completed graph calls belong to a particular active frame, not to a
+// function. Retain scalar copies and image indices only until that frame exits.
+#include "live_controls.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+namespace ny_live {
+class ReturnHistory {
+  using Json = control::Json;
+  using Locals = std::unordered_map<std::string, ny::Value>;
+  using Scalar = std::variant<std::int64_t, double>;
+  static constexpr size_t max_calls = 8;
+
+  static bool graph(const ny::Instruction &site) {
+    const auto &file = site.source_file;
+    return site.line > 0 && file.size() >= 4 && file.size() <= 16384 &&
+           file.compare(file.size() - 4, 4, ".hvb") == 0;
+  }
+  // Booleans and handles can also occupy integer words. Check the declared
+  // type as well as the runtime variant before copying a scalar.
+  static std::optional<Scalar> scalar(const std::string &type, const ny::Value &value) {
+    if (type == "i8" || type == "i16" || type == "i32" || type == "i64" ||
+        type == "u8" || type == "u16" || type == "u32" || type == "u64") {
+      if (auto *word = std::get_if<std::int64_t>(&value)) return *word;
+    } else if (type == "f32" || type == "f64") {
+      if (auto *real = std::get_if<double>(&value); real && std::isfinite(*real)) return *real;
+    }
+    return {};
+  }
+  static Json encode(const Scalar &value) {
+    if (auto *word = std::get_if<std::int64_t>(&value)) return control::number(*word);
+    return control::finite_number(std::get<double>(value));
+  }
+  template<class Save>
+  static void observe(const ny::Instruction &site, const Locals &locals, size_t limit, Save save) {
+    for (size_t i = 0; i < site.debug_locals.size() && limit; ++i) {
+      const auto &binding = site.debug_locals[i];
+      if (binding.name.size() > 128) continue;
+      const auto it = locals.find(binding.storage);
+      if (it == locals.end()) continue;
+      if (auto value = scalar(binding.type, it->second); value && save(i, *value)) --limit;
+    }
+  }
+
+  struct Record {
+    size_t call, ret;
+    Scalar value;
+    std::vector<std::pair<size_t, Scalar>> numbers;
+  };
+  struct Frame {
+    size_t call = SIZE_MAX, entry = 0;
+    std::vector<Record> completed;
+  };
+  std::vector<Frame> frames_;
+  size_t previous_ = SIZE_MAX;
+  std::optional<Record> pending_;
+
+public:
+  static constexpr size_t max_depth = 64;
+  static constexpr size_t record_budget = 128 * 1024 - 32;  // Reserve array delimiters.
+
+  static Json caller_numbers(const ny::Instruction &site, const Locals &locals) {
+    auto out = Json::map();
+    if (graph(site)) observe(site, locals, 64, [&](size_t i, const Scalar &value) {
+      return out.object.emplace(site.debug_locals[i].name, encode(value)).second;
+    });
+    return out;
+  }
+
+  void clear() {
+    frames_.clear();
+    previous_ = SIZE_MAX;
+    pending_.reset();
+  }
+
+  void boundary(const ny::VM &vm) {
+    const auto depth = vm.getCallDepth(), pc = vm.getPC();
+    const auto &program = vm.getProgram();
+    if (!depth || depth > max_depth || vm.dispatchingFault() || pc >= program.size()) {
+      clear();
+      return;
+    }
+    if (depth != frames_.size()) {
+      const auto prior = frames_.size();
+      frames_.resize(depth);
+      auto &frame = frames_.back();
+      if (depth == prior + 1 && previous_ != SIZE_MAX && pc) {
+        // CALL saves its own PC. The first instruction reached by a direct
+        // call immediately follows the target's function-entry label.
+        const auto &call = program[previous_], &label = program[pc - 1];
+        if (call.op == ny::Opcode::CALL && call.args.size() == 2 && graph(call) &&
+            label.is_function_entry && !label.args.empty() && label.args[0] == call.args[0]) {
+          frame.call = previous_;
+          frame.entry = pc - 1;
+        }
+      } else if (depth + 1 == prior && pending_ && pc == pending_->call + 1) {
+        if (frame.completed.size() == max_calls) frame.completed.erase(frame.completed.begin());
+        frame.completed.push_back(std::move(*pending_));
+      }
+    }
+    pending_.reset();
+    previous_ = pc;
+    const auto &ins = program[pc];
+    auto &frame = frames_.back();
+    if (ins.op == ny::Opcode::CALL && graph(ins)) {
+      // Retire the old result before another attempt, even if it faults,
+      // dispatches indirectly, or returns something we cannot observe.
+      auto &records = frame.completed;
+      records.erase(std::remove_if(records.begin(), records.end(), [&](const Record &r) {
+        return program[r.call].line == ins.line && program[r.call].source_file == ins.source_file;
+      }), records.end());
+    } else if (ins.op == ny::Opcode::RET && frame.call != SIZE_MAX && graph(ins) &&
+               !vm.getStack().empty() && ins.source_file.find('\0') == std::string::npos &&
+               ny::valid_debug_utf8(ins.source_file)) {
+      auto value = scalar(program[frame.entry].function_return_type, vm.getStack().back());
+      if (!value) return;
+      // Stage before RET destroys the locals. Publish only after a normal
+      // return to the instruction immediately following the verified call.
+      pending_ = Record{frame.call, pc, *value, {}};
+      observe(ins, vm.liveLocals(), 32, [&](size_t i, const Scalar &v) {
+        pending_->numbers.emplace_back(i, v);
+        return true;
+      });
+    }
+  }
+
+  Json row(const ny::VM &vm, size_t distance, const ny::Instruction &site, size_t &remaining) const {
+    auto out = Json::list();
+    if (distance >= frames_.size() || !graph(site)) return out;
+    const auto &program = vm.getProgram();
+    const auto &records = frames_[frames_.size() - 1 - distance].completed;
+    for (auto it = records.rbegin(); it != records.rend(); ++it) {
+      const auto &call = program[it->call], &ret = program[it->ret];
+      if (call.source_file != site.source_file) continue;
+      auto item = Json::map(), locals = Json::map();
+      item.object["line"] = control::number(call.line);
+      item.object["file"] = Json::str(ret.source_file);
+      item.object["return_line"] = control::number(ret.line);
+      item.object["value"] = encode(it->value);
+      for (const auto &[index, value] : it->numbers)
+        locals.object.emplace(ret.debug_locals[index].name, encode(value));
+      item.object["numbers"] = std::move(locals);
+      const size_t bytes = nil::detail::dump(item).size() + 1;
+      if (bytes > remaining) break;
+      remaining -= bytes;
+      out.array.push_back(std::move(item));
+    }
+    return out;
+  }
+};
+} // namespace ny_live
