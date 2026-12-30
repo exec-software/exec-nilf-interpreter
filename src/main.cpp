@@ -415,6 +415,7 @@ int main(int argc, char *argv[]) {
 #ifndef _WIN32
   int live_fd = -1;
   int live_probe_hits = 0;
+  bool live_probe_caller = false;
   using ny_live::ProfileMode;
   auto live_profile = ProfileMode::off;
 #endif
@@ -445,6 +446,14 @@ int main(int argc, char *argv[]) {
     }
 
 #ifndef _WIN32
+    if (arg == "--live-probe-caller") {
+      if (live_probe_caller) {
+        std::cerr << "Expected only one --live-probe-caller\n";
+        return 1;
+      }
+      live_probe_caller = true;
+      continue;
+    }
     if (arg == "--live-probe-stream" || arg == "--live-probe-hits") {
       if (live_probe_hits) {
         std::cerr << "Expected only one of --live-probe-stream or --live-probe-hits\n";
@@ -526,6 +535,10 @@ int main(int argc, char *argv[]) {
   }
 
 #ifndef _WIN32
+  if (live_probe_caller && live_probe_hits != ny_live::Session::stream_limit) {
+    std::cerr << "--live-probe-caller requires --live-probe-stream and --live-fd\n";
+    return 1;
+  }
   if (live_probe_hits && live_fd < 0) {
     std::cerr << (live_probe_hits == ny_live::Session::stream_limit ? "--live-probe-stream" : "--live-probe-hits")
               << " requires --live-fd\n";
@@ -645,7 +658,7 @@ int main(int argc, char *argv[]) {
     }
     try {
       live = std::make_unique<ny_live::Session>(live_fd, vm, live_profile,
-                                                live_probe_hits ? live_probe_hits : 1);
+                                                live_probe_hits ? live_probe_hits : 1, live_probe_caller);
       vm.setControlCallback([&](ny::VM &current) { live->boundary(current); });
     } catch (const std::exception &e) {
       std::cerr << "Live startup failed: " << e.what() << "\n";
