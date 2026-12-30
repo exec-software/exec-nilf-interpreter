@@ -3,6 +3,7 @@
 // function. Retain scalar copies and image indices only until that frame exits.
 #include "live_controls.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -14,7 +15,7 @@ class ReturnHistory {
   using Json = control::Json;
   using Locals = std::unordered_map<std::string, ny::Value>;
   using Scalar = std::variant<std::int64_t, double>;
-  static constexpr size_t max_calls = 8;
+  static constexpr size_t max_calls = 8, max_records = 32;
 
   static bool graph(const ny::Instruction &site) {
     const auto &file = site.source_file;
@@ -51,6 +52,7 @@ class ReturnHistory {
     size_t call, ret;
     Scalar value;
     std::vector<std::pair<size_t, Scalar>> numbers;
+    std::vector<Record> children;
   };
   struct Frame {
     size_t call = SIZE_MAX, entry = 0;
@@ -59,10 +61,39 @@ class ReturnHistory {
   std::vector<Frame> frames_;
   size_t previous_ = SIZE_MAX;
   std::optional<Record> pending_;
+  const size_t depth_;
+
+  // The incoming record is the newest root. Budget roots first, then
+  // their children in the same newest-first order at each level. Trim
+  // before moving the new tree into its owner's retained forest.
+  void retain(std::vector<Record> &roots, Record &incoming) const {
+    if (roots.size() == max_calls) roots.erase(roots.begin());
+    if (depth_ > 1) {
+      std::array<Record *, max_records> queue;
+      size_t used = 0;
+      queue[used++] = &incoming;
+      for (auto it = roots.rbegin(); it != roots.rend(); ++it) queue[used++] = &*it;
+      size_t end = used;
+      for (size_t i = 0, level = 1; i < used; ++i) {
+        auto &children = queue[i]->children;
+        const size_t room = level < depth_ ? max_records - used : 0;
+        if (children.size() > room) children.erase(children.begin(), children.end() - room);
+        for (auto it = children.rbegin(); it != children.rend(); ++it) queue[used++] = &*it;
+        if (i + 1 == end) {
+          ++level;
+          end = used;
+        }
+      }
+    }
+    roots.push_back(std::move(incoming));
+  }
 
 public:
   static constexpr size_t max_depth = 64;
   static constexpr size_t record_budget = 128 * 1024 - 32;  // Reserve array delimiters.
+
+  explicit ReturnHistory(size_t depth) : depth_(depth) {}
+  size_t depth() const { return depth_; }
 
   static Json caller_numbers(const ny::Instruction &site, const Locals &locals) {
     auto out = Json::map();
@@ -99,8 +130,7 @@ public:
           frame.entry = pc - 1;
         }
       } else if (depth + 1 == prior && pending_ && pc == pending_->call + 1) {
-        if (frame.completed.size() == max_calls) frame.completed.erase(frame.completed.begin());
-        frame.completed.push_back(std::move(*pending_));
+        retain(frame.completed, *pending_);
       }
     }
     pending_.reset();
@@ -121,7 +151,8 @@ public:
       if (!value) return;
       // Stage before RET destroys the locals. Publish only after a normal
       // return to the instruction immediately following the verified call.
-      pending_ = Record{frame.call, pc, *value, {}};
+      pending_ = Record{frame.call, pc, *value, {}, {}};
+      if (depth_ > 1) pending_->children = std::move(frame.completed);
       observe(ins, vm.liveLocals(), 32, [&](size_t i, const Scalar &v) {
         pending_->numbers.emplace_back(i, v);
         return true;
@@ -129,26 +160,48 @@ public:
     }
   }
 
-  Json row(const ny::VM &vm, size_t distance, const ny::Instruction &site, size_t &remaining) const {
+  Json rows(const ny::VM &vm, const ny::Instruction *const *sites, size_t count) const {
     auto out = Json::list();
-    if (distance >= frames_.size() || !graph(site)) return out;
+    out.array.reserve(count);
     const auto &program = vm.getProgram();
-    const auto &records = frames_[frames_.size() - 1 - distance].completed;
-    for (auto it = records.rbegin(); it != records.rend(); ++it) {
-      const auto &call = program[it->call], &ret = program[it->ret];
-      if (call.source_file != site.source_file) continue;
-      auto item = Json::map(), locals = Json::map();
-      item.object["line"] = control::number(call.line);
-      item.object["file"] = Json::str(ret.source_file);
-      item.object["return_line"] = control::number(ret.line);
-      item.object["value"] = encode(it->value);
-      for (const auto &[index, value] : it->numbers)
-        locals.object.emplace(ret.debug_locals[index].name, encode(value));
-      item.object["numbers"] = std::move(locals);
-      const size_t bytes = nil::detail::dump(item).size() + 1;
-      if (bytes > remaining) break;
-      remaining -= bytes;
-      out.array.push_back(std::move(item));
+    // Charge the empty children list once in the parent. Each appended
+    // record below pays for its own serialized bytes and a delimiter.
+    size_t remaining = record_budget;
+    struct Pending { const Record *record; Json *target; };
+    std::vector<Pending> pending;
+    auto append = [&](Json &row, const std::vector<Record> &records, const std::string &file) {
+      row.array.reserve(records.size());  // Keep queued child lists stable.
+      for (auto it = records.rbegin(); it != records.rend(); ++it) {
+        const auto &call = program[it->call], &ret = program[it->ret];
+        if (call.source_file != file) continue;
+        auto item = Json::map(), locals = Json::map();
+        item.object["line"] = control::number(call.line);
+        item.object["file"] = Json::str(ret.source_file);
+        item.object["return_line"] = control::number(ret.line);
+        item.object["value"] = encode(it->value);
+        for (const auto &[index, value] : it->numbers)
+          locals.object.emplace(ret.debug_locals[index].name, encode(value));
+        item.object["numbers"] = std::move(locals);
+        if (depth_ > 1) item.object["children"] = Json::list();
+        const size_t bytes = nil::detail::dump(item).size() + 1;
+        if (bytes > remaining) break;
+        remaining -= bytes;
+        row.array.push_back(std::move(item));
+        if (!it->children.empty())
+          pending.push_back({&*it, &row.array.back().object.at("children")});
+      }
+    };
+    // Preserve shallow evidence in all suspended callers before giving
+    // any one completed helper the remaining event budget.
+    for (size_t i = 0; i < count; ++i) {
+      out.array.push_back(Json::list());
+      const auto distance = i + 1;
+      if (distance < frames_.size() && graph(*sites[i]))
+        append(out.array.back(), frames_[frames_.size() - 1 - distance].completed, sites[i]->source_file);
+    }
+    for (size_t i = 0; i < pending.size(); ++i) {
+      const auto [record, target] = pending[i];
+      append(*target, record->children, program[record->ret].source_file);
     }
     return out;
   }

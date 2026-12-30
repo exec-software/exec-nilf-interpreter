@@ -76,6 +76,14 @@ before using its `file`, `return_line` and numeric bindings in `numbers`.
 Keep this data on the private debugger connection. See
 [completed call limits](docs/design/NIL-0260-completed-probe-calls.md).
 
+If the helper itself called another helper, add `--live-return-depth N`
+with N from 2 through 8 and require `ready.return_depth` to match. The
+direct return counts as level one. Each record now has a `children`
+array, newest first. Resolve each child's call `line` in its parent's
+`file`. For example, with depth 2, a completed `shade` can show the
+`mix` it called even after both have returned. An empty array can mean
+the history was trimmed. See the [chain limits](docs/design/NIL-0262-completed-call-chains.md).
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)
