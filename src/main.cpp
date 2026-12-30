@@ -416,6 +416,7 @@ int main(int argc, char *argv[]) {
   int live_fd = -1;
   int live_probe_hits = 0;
   bool live_probe_caller = false;
+  size_t live_caller_depth = 1;
   using ny_live::ProfileMode;
   auto live_profile = ProfileMode::off;
 #endif
@@ -452,6 +453,18 @@ int main(int argc, char *argv[]) {
         return 1;
       }
       live_probe_caller = true;
+      continue;
+    }
+    if (arg == "--live-caller-depth") {
+      const std::string_view text = i + 1 < argc ? argv[++i] : "";
+      size_t depth = 0;
+      const auto parsed = std::from_chars(text.data(), text.data() + text.size(), depth);
+      if (live_caller_depth != 1 || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+          depth < 2 || depth > ny_live::Session::max_caller_depth) {
+        std::cerr << "Expected one --live-caller-depth value from 2 to 8\n";
+        return 1;
+      }
+      live_caller_depth = depth;
       continue;
     }
     if (arg == "--live-probe-stream" || arg == "--live-probe-hits") {
@@ -535,6 +548,10 @@ int main(int argc, char *argv[]) {
   }
 
 #ifndef _WIN32
+  if (live_caller_depth > 1 && !live_probe_caller) {
+    std::cerr << "--live-caller-depth requires --live-probe-caller\n";
+    return 1;
+  }
   if (live_probe_caller && live_probe_hits != ny_live::Session::stream_limit) {
     std::cerr << "--live-probe-caller requires --live-probe-stream and --live-fd\n";
     return 1;
@@ -658,7 +675,8 @@ int main(int argc, char *argv[]) {
     }
     try {
       live = std::make_unique<ny_live::Session>(live_fd, vm, live_profile,
-                                                live_probe_hits ? live_probe_hits : 1, live_probe_caller);
+                                                live_probe_hits ? live_probe_hits : 1,
+                                                live_probe_caller ? live_caller_depth : 0);
       vm.setControlCallback([&](ny::VM &current) { live->boundary(current); });
     } catch (const std::exception &e) {
       std::cerr << "Live startup failed: " << e.what() << "\n";
