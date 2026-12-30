@@ -68,6 +68,14 @@ For example, if main calls a helper that calls the probed function,
 the sole map belongs to the helper. Keep these guest values private.
 See the [operand limits](docs/design/NIL-0258-caller-arithmetic.md).
 
+When the calculation already returned, also pass `--live-probe-returns`
+and check that `ready.probe_returns` is true. Each row in `caller_returns`
+belongs to the corresponding suspended activation in `caller_numbers`.
+Look up the helper by its call `line` and verify the observed `value`
+before using its `file`, `return_line` and numeric bindings in `numbers`.
+Keep this data on the private debugger connection. See
+[completed call limits](docs/design/NIL-0260-completed-probe-calls.md).
+
 ## Component references
 
 - [Engineering notes](notebook/README.md)

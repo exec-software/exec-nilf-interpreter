@@ -417,6 +417,7 @@ int main(int argc, char *argv[]) {
   int live_probe_hits = 0;
   bool live_probe_caller = false;
   bool live_probe_arithmetic = false;
+  bool live_probe_returns = false;
   size_t live_caller_depth = 1;
   using ny_live::ProfileMode;
   auto live_profile = ProfileMode::off;
@@ -462,6 +463,14 @@ int main(int argc, char *argv[]) {
         return 1;
       }
       live_probe_arithmetic = true;
+      continue;
+    }
+    if (arg == "--live-probe-returns") {
+      if (live_probe_returns) {
+        std::cerr << "Expected only one --live-probe-returns\n";
+        return 1;
+      }
+      live_probe_returns = true;
       continue;
     }
     if (arg == "--live-caller-depth") {
@@ -557,6 +566,10 @@ int main(int argc, char *argv[]) {
   }
 
 #ifndef _WIN32
+  if (live_probe_returns && !live_probe_arithmetic) {
+    std::cerr << "--live-probe-returns requires --live-probe-arithmetic\n";
+    return 1;
+  }
   if (live_probe_arithmetic && live_caller_depth < 2) {
     std::cerr << "--live-probe-arithmetic requires --live-caller-depth 2..8\n";
     return 1;
@@ -690,7 +703,7 @@ int main(int argc, char *argv[]) {
       live = std::make_unique<ny_live::Session>(live_fd, vm, live_profile,
                                                 live_probe_hits ? live_probe_hits : 1,
                                                 live_probe_caller ? live_caller_depth : 0,
-                                                live_probe_arithmetic);
+                                                live_probe_arithmetic, live_probe_returns);
       vm.setControlCallback([&](ny::VM &current) { live->boundary(current); });
     } catch (const std::exception &e) {
       std::cerr << "Live startup failed: " << e.what() << "\n";

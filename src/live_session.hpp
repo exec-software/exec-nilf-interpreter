@@ -5,6 +5,7 @@
 #include "nil_loader.hpp"
 #include "live_controls.hpp"
 #include "live_profile.hpp"
+#include "live_returns.hpp"
 #include <memory>
 #include "codegen.hpp"
 #include <type_traits>
@@ -37,6 +38,7 @@ class Session {
   const int probe_hits_;
   const size_t caller_depth_;
   const bool probe_arithmetic_;
+  std::unique_ptr<ReturnHistory> returns_;
   size_t probe_pc_ = 0;
   std::int64_t probe_count_ = 0;
   using Clock = std::chrono::steady_clock;
@@ -200,6 +202,13 @@ class Session {
     out.object.emplace("run", number(vm.liveRun()));
     out.object.emplace("pid", number(getpid()));
     std::string data = nil::detail::dump(out) + "\n";
+    if (returns_ && data.size() > 512 * 1024 && out.object.count("caller_returns")) {
+      // Preserve the visit and aligned rows if the rest of the probe leaves
+      // too little room for optional evidence on the watcher's socket.
+      for (auto &row : out.object.at("caller_returns").array) row.array.clear();
+      data = nil::detail::dump(out) + "\n";
+      if (data.size() > 512 * 1024) throw std::runtime_error("live probe exceeds 512 KiB");
+    }
     for (size_t pos = 0; pos < data.size();) {
       const auto n = ::send(fd_, data.data() + pos, data.size() - pos,
 #ifdef MSG_NOSIGNAL
@@ -389,6 +398,7 @@ class Session {
     file_ = std::move(file);
     line_ = static_cast<int>(line);
     probe_count_ = 0;
+    if (returns_) returns_->clear();
     if (profile_) profile_->reset(vm);
     if (initial) {
       if (probe_hits_ == stream_limit) info.object["probe_stream"] = Json::flag(true);
@@ -396,6 +406,7 @@ class Session {
       if (caller_depth_) info.object["probe_caller"] = Json::flag(true);
       if (caller_depth_ > 1) info.object["caller_depth"] = number(caller_depth_);
       if (probe_arithmetic_) info.object["probe_arithmetic"] = Json::flag(true);
+      if (returns_) info.object["probe_returns"] = Json::flag(true);
       if (profile_) {
         info.object["live_profile"] = Json::flag(true);
         if (!profile_->timing()) info.object["live_timing"] = Json::flag(false);
@@ -433,34 +444,13 @@ class Session {
     }
   }
   using Locals = std::unordered_map<std::string, ny::Value>;
-  static Json caller_numbers(const ny::Instruction &site, const Locals &locals) {
-    auto out = Json::map();
-    const auto &file = site.source_file;
-    if (file.size() < 4 || file.compare(file.size() - 4, 4, ".hvb")) return out;
-    for (const auto &binding : site.debug_locals) {
-      if (out.object.size() == 64) break;
-      if (binding.name.size() > 128) continue;
-      const auto it = locals.find(binding.storage);
-      if (it == locals.end()) continue;
-      // Require both the lexical type and the matching storage variant.
-      // Bool, pointers and several kinds of handle also occupy integer words.
-      const auto &type = binding.type;
-      if (type == "i8" || type == "i16" || type == "i32" || type == "i64" ||
-          type == "u8" || type == "u16" || type == "u32" || type == "u64") {
-        if (const auto *word = std::get_if<std::int64_t>(&it->second))
-          out.object.emplace(binding.name, number(*word));
-      } else if (type == "f32" || type == "f64") {
-        if (const auto *real = std::get_if<double>(&it->second); real && std::isfinite(*real))
-          out.object.emplace(binding.name, control::finite_number(*real));
-      }
-    }
-    return out;
-  }
   void callers(const ny::VM &vm, Json &probe) const {
     auto &direct = probe.object["caller"];  // Null until a direct call is verified.
     if (caller_depth_ > 1) probe.object["ancestors"] = Json::list();
     if (probe_arithmetic_) probe.object["caller_numbers"] = Json::list();
-    constexpr size_t max_frames = 64, max_locals = 16384;
+    if (returns_) probe.object["caller_returns"] = Json::list();
+    size_t return_bytes = ReturnHistory::record_budget;
+    constexpr size_t max_frames = ReturnHistory::max_depth, max_locals = 16384;
     size_t remaining = vm.getCallDepth();
     if (remaining < 2 || remaining > max_frames) return;
     const size_t count = std::min(caller_depth_, remaining - 1);
@@ -503,7 +493,10 @@ class Session {
         probe.object["ancestors"].array.push_back(std::move(location));
         // Only this next verified call establishes an intermediate caller.
         if (probe_arithmetic_)
-          probe.object["caller_numbers"].array.push_back(caller_numbers(*sites[i - 1], *frames[i - 1]));
+          probe.object["caller_numbers"].array.push_back(
+              ReturnHistory::caller_numbers(*sites[i - 1], *frames[i - 1]));
+        if (returns_)
+          probe.object["caller_returns"].array.push_back(returns_->row(vm, i, *sites[i - 1], return_bytes));
       }
     }
   }
@@ -550,10 +543,10 @@ public:
   static constexpr size_t max_caller_depth = 8;
 
   Session(int fd, ny::VM &vm, ProfileMode profile = ProfileMode::off, int probe_hits = 1,
-          size_t caller_depth = 0, bool probe_arithmetic = false)
+          size_t caller_depth = 0, bool probe_arithmetic = false, bool probe_returns = false)
       : fd_(fd), probe_hits_(probe_hits), caller_depth_(caller_depth), probe_arithmetic_(probe_arithmetic) {
     if (caller_depth_ > max_caller_depth || (caller_depth_ && probe_hits_ != stream_limit) ||
-        (probe_arithmetic_ && caller_depth_ < 2))
+        (probe_arithmetic_ && caller_depth_ < 2) || (probe_returns && !probe_arithmetic_))
       throw std::runtime_error("invalid live caller depth or probe mode");
     sockaddr_storage addr{};
     socklen_t len = sizeof(addr);
@@ -573,6 +566,7 @@ public:
       if (vm.hasFunction(name)) throw std::runtime_error("reserved live function name");
     cooperative_ = cooperative(vm.getProgram());
     if (profile != ProfileMode::off) profile_ = std::make_unique<FrameProfile>(profile);
+    if (probe_returns) returns_ = std::make_unique<ReturnHistory>();
     vm.beginLiveSession(profile_ != nullptr);
     packet(vm, Phase::startup);
     if (stopped_) throw std::runtime_error("live launcher disconnected during startup");
@@ -606,6 +600,7 @@ public:
       if (poll(&event, 1, 0) > 0) packet(vm, Phase::polling);
     }
     if (!stopped_) {
+      if (returns_ && line_) returns_->boundary(vm);
       probe(vm);
       if (profile_ && !stopped_) profile_->start(vm);
     }
