@@ -384,7 +384,8 @@ class Session {
     probe_count_ = 0;
     if (profile_) profile_->reset(vm);
     if (initial) {
-      if (probe_hits_ > 1) info.object["probe_hits"] = number(probe_hits_);
+      if (probe_hits_ == stream_limit) info.object["probe_stream"] = Json::flag(true);
+      else if (probe_hits_ > 1) info.object["probe_hits"] = number(probe_hits_);
       if (profile_) {
         info.object["live_profile"] = Json::flag(true);
         if (!profile_->timing()) info.object["live_timing"] = Json::flag(false);
@@ -457,6 +458,10 @@ class Session {
   }
 
 public:
+  // Outside the 1..128 sampling range. Keep counting beyond this cap so a
+  // client can reject an incomplete stream at the next waiting boundary.
+  static constexpr int stream_limit = 65536;
+
   Session(int fd, ny::VM &vm, ProfileMode profile = ProfileMode::off, int probe_hits = 1)
       : fd_(fd), probe_hits_(probe_hits) {
     sockaddr_storage addr{};
