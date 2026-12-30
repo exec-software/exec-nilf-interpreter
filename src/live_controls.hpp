@@ -21,6 +21,19 @@ inline Json number(std::int64_t value) {
   return n;
 }
 
+inline Json finite_number(double value) {
+  std::ostringstream buffer;
+  buffer.imbue(std::locale::classic());
+  // A forced point can end a 17-digit integer with a bare '.'.
+  // Scientific notation keeps a fraction, including for negative zero.
+  buffer << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10 - 1)
+         << value;
+  Json n;
+  n.type = Json::kind::number;
+  n.text = buffer.str();
+  return n;
+}
+
 class Reader {
   std::string_view data;
 public:
@@ -112,15 +125,7 @@ struct State {
       } else if (const auto *real = std::get_if<double>(value)) {
         if (!std::isfinite(*real))
           throw VM::LiveStateError("global_nonfinite", names[i], "nonfinite value for");
-        std::ostringstream buffer;
-        buffer.imbue(std::locale::classic());
-        // A forced point can end a 17-digit integer with a bare '.'.
-        // Scientific notation keeps a fraction, including for negative zero.
-        buffer << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10 - 1)
-               << *real;
-        auto &n = item.object["value"];
-        n.type = Json::kind::number;
-        n.text = buffer.str();
+        item.object["value"] = finite_number(*real);
       } else {
         const auto word = std::get<std::int64_t>(*value);
         item.object["value"] = type == "bool" ? Json::flag(word != 0) : number(word);
