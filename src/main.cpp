@@ -418,7 +418,7 @@ int main(int argc, char *argv[]) {
   bool live_probe_caller = false;
   bool live_probe_arithmetic = false;
   bool live_probe_returns = false;
-  size_t live_caller_depth = 1;
+  size_t live_caller_depth = 1, live_return_depth = 1;
   using ny_live::ProfileMode;
   auto live_profile = ProfileMode::off;
 #endif
@@ -473,16 +473,19 @@ int main(int argc, char *argv[]) {
       live_probe_returns = true;
       continue;
     }
-    if (arg == "--live-caller-depth") {
+    if (arg == "--live-caller-depth" || arg == "--live-return-depth") {
+      const bool calls = arg == "--live-caller-depth";
+      auto &selected = calls ? live_caller_depth : live_return_depth;
+      const auto limit = calls ? ny_live::Session::max_caller_depth : ny_live::Session::max_return_depth;
       const std::string_view text = i + 1 < argc ? argv[++i] : "";
       size_t depth = 0;
       const auto parsed = std::from_chars(text.data(), text.data() + text.size(), depth);
-      if (live_caller_depth != 1 || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
-          depth < 2 || depth > ny_live::Session::max_caller_depth) {
-        std::cerr << "Expected one --live-caller-depth value from 2 to 8\n";
+      if (selected != 1 || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
+          depth < 2 || depth > limit) {
+        std::cerr << "Expected one " << arg << " value from 2 to " << limit << "\n";
         return 1;
       }
-      live_caller_depth = depth;
+      selected = depth;
       continue;
     }
     if (arg == "--live-probe-stream" || arg == "--live-probe-hits") {
@@ -566,6 +569,10 @@ int main(int argc, char *argv[]) {
   }
 
 #ifndef _WIN32
+  if (live_return_depth > 1 && !live_probe_returns) {
+    std::cerr << "--live-return-depth requires --live-probe-returns\n";
+    return 1;
+  }
   if (live_probe_returns && !live_probe_arithmetic) {
     std::cerr << "--live-probe-returns requires --live-probe-arithmetic\n";
     return 1;
@@ -703,7 +710,8 @@ int main(int argc, char *argv[]) {
       live = std::make_unique<ny_live::Session>(live_fd, vm, live_profile,
                                                 live_probe_hits ? live_probe_hits : 1,
                                                 live_probe_caller ? live_caller_depth : 0,
-                                                live_probe_arithmetic, live_probe_returns);
+                                                live_probe_arithmetic,
+                                                live_probe_returns ? live_return_depth : 0);
       vm.setControlCallback([&](ny::VM &current) { live->boundary(current); });
     } catch (const std::exception &e) {
       std::cerr << "Live startup failed: " << e.what() << "\n";

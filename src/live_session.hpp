@@ -407,6 +407,7 @@ class Session {
       if (caller_depth_ > 1) info.object["caller_depth"] = number(caller_depth_);
       if (probe_arithmetic_) info.object["probe_arithmetic"] = Json::flag(true);
       if (returns_) info.object["probe_returns"] = Json::flag(true);
+      if (returns_ && returns_->depth() > 1) info.object["return_depth"] = number(returns_->depth());
       if (profile_) {
         info.object["live_profile"] = Json::flag(true);
         if (!profile_->timing()) info.object["live_timing"] = Json::flag(false);
@@ -449,7 +450,6 @@ class Session {
     if (caller_depth_ > 1) probe.object["ancestors"] = Json::list();
     if (probe_arithmetic_) probe.object["caller_numbers"] = Json::list();
     if (returns_) probe.object["caller_returns"] = Json::list();
-    size_t return_bytes = ReturnHistory::record_budget;
     constexpr size_t max_frames = ReturnHistory::max_depth, max_locals = 16384;
     size_t remaining = vm.getCallDepth();
     if (remaining < 2 || remaining > max_frames) return;
@@ -495,10 +495,10 @@ class Session {
         if (probe_arithmetic_)
           probe.object["caller_numbers"].array.push_back(
               ReturnHistory::caller_numbers(*sites[i - 1], *frames[i - 1]));
-        if (returns_)
-          probe.object["caller_returns"].array.push_back(returns_->row(vm, i, *sites[i - 1], return_bytes));
       }
     }
+    if (returns_)
+      probe.object["caller_returns"] = returns_->rows(vm, sites.data(), probe.object["ancestors"].array.size());
   }
   void probe(ny::VM &vm) {
     if (!line_) return;
@@ -540,13 +540,14 @@ public:
   // Outside the 1..128 sampling range. Keep counting beyond this cap so a
   // client can reject an incomplete stream at the next waiting boundary.
   static constexpr int stream_limit = 65536;
-  static constexpr size_t max_caller_depth = 8;
+  static constexpr size_t max_caller_depth = 8, max_return_depth = 8;
 
   Session(int fd, ny::VM &vm, ProfileMode profile = ProfileMode::off, int probe_hits = 1,
-          size_t caller_depth = 0, bool probe_arithmetic = false, bool probe_returns = false)
+          size_t caller_depth = 0, bool probe_arithmetic = false, size_t return_depth = 0)
       : fd_(fd), probe_hits_(probe_hits), caller_depth_(caller_depth), probe_arithmetic_(probe_arithmetic) {
     if (caller_depth_ > max_caller_depth || (caller_depth_ && probe_hits_ != stream_limit) ||
-        (probe_arithmetic_ && caller_depth_ < 2) || (probe_returns && !probe_arithmetic_))
+        (probe_arithmetic_ && caller_depth_ < 2) || (return_depth && !probe_arithmetic_) ||
+        return_depth > max_return_depth)
       throw std::runtime_error("invalid live caller depth or probe mode");
     sockaddr_storage addr{};
     socklen_t len = sizeof(addr);
@@ -566,7 +567,7 @@ public:
       if (vm.hasFunction(name)) throw std::runtime_error("reserved live function name");
     cooperative_ = cooperative(vm.getProgram());
     if (profile != ProfileMode::off) profile_ = std::make_unique<FrameProfile>(profile);
-    if (probe_returns) returns_ = std::make_unique<ReturnHistory>();
+    if (return_depth) returns_ = std::make_unique<ReturnHistory>(return_depth);
     vm.beginLiveSession(profile_ != nullptr);
     packet(vm, Phase::startup);
     if (stopped_) throw std::runtime_error("live launcher disconnected during startup");
